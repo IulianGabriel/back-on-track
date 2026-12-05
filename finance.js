@@ -83,6 +83,29 @@ function parseAmount(text) {
 
 const toInput = (bani) => (bani / 100).toFixed(2);
 
+// The currency picked next to the amount in the form.
+const inputCurrency = () => $('#fin-input-currency').value;
+
+// What's typed in the amount box, in bani (RON), converted at today's rate if it's in EUR/USD.
+// Returns { bani, orig } (orig = what you typed, kept for the record), { error } or null if empty/invalid.
+function enteredAmount() {
+  const cents = parseAmount($('#fin-amount').value);
+  if (!cents) return null;
+  const cur = inputCurrency();
+  if (cur === 'RON') return { bani: cents, orig: null };
+  const rate = rateFor(cur);
+  if (!rate) return { error: `The ${cur} rate isn't loaded yet. Check your internet, or enter the amount in RON.` };
+  return { bani: Math.round(cents * rate), orig: { currency: cur, amount: cents, rate: Number(rate.toFixed(6)) } };
+}
+
+// An entry's amount for display: exactly what you typed if you're viewing in that same currency.
+function txMoney(tx, bani, opts = {}) {
+  if (tx.orig && tx.orig.currency === shownCurrency() && Math.abs(bani) === tx.amount) {
+    return moneyText((Math.sign(bani) * tx.orig.amount) / 100, tx.orig.currency, opts.sign);
+  }
+  return formatMoney(bani, opts);
+}
+
 // 123456 satoshis → "0.00123456 BTC" (trailing zeros dropped, at least 2 decimals)
 export function formatBtc(sats, { sign = false } = {}) {
   let text = (Math.abs(sats) / SATS).toFixed(8).replace(/0+$/, '');
@@ -350,8 +373,11 @@ function openSheet(key) {
   $('#fin-sheet-submit').textContent = action.button;
   $('#fin-sheet-submit').className = 'sheet-submit ' + action.type;
   $('#fin-note').placeholder = action.note;
-  $('#fin-amount-label').textContent = action.type === 'buy' ? 'You paid (RON)' : action.type === 'sell' ? 'You received (RON)' : 'Amount (RON)';
-  $('#fin-amount').value = action.type === 'move' ? toInput(state.totals.cash) : '';
+  $('#fin-amount-label').textContent = action.type === 'buy' ? 'You paid' : action.type === 'sell' ? 'You received' : 'Amount';
+  // Type in the currency you're viewing in (if its rate is known); you can switch it next to the amount.
+  $('#fin-input-currency').value = rateFor(state.currency) ? state.currency : 'RON';
+  prefill = action.type === 'move' ? state.totals.cash : null;
+  fillPrefill();
   $('#fin-btc-field').hidden = !isBtc;
   $('#fin-account-field').hidden = !isBtc;
   $('#fin-btc-label').textContent = action.type === 'buy' ? 'Bitcoin you got (BTC)' : 'Bitcoin you sold (BTC)';
@@ -379,19 +405,41 @@ function updateBtcHint() {
   hint.textContent = '';
   if (!action || !state.price || !(action.type === 'buy' || action.type === 'sell')) return;
   if (action.type === 'buy') {
-    const bani = parseAmount($('#fin-amount').value);
+    const bani = enteredAmount()?.bani;
     if (bani) hint.textContent = `At today's price that's about ${formatBtc(Math.round((bani / 100 / state.price.ron) * SATS))}. Use the exact amount from your order.`;
   } else {
     const sats = parseBtc($('#fin-btc').value);
     if (sats) hint.textContent = `At today's price that's about ${formatRon(btcValue(sats))}.`;
   }
 }
-// When amounts are shown in EUR/USD, show what the RON you type is worth in that currency.
+// Under the amount: what you typed in RON (if typed in EUR/USD), or in your viewing currency (if typed in RON).
 function updateConvertedHint() {
-  const bani = parseAmount($('#fin-amount').value);
-  const cur = shownCurrency();
-  $('#fin-amount-conv').textContent = bani && cur !== 'RON' ? `≈ ${formatMoney(bani)}` : '';
+  const entered = enteredAmount();
+  const el = $('#fin-amount-conv');
+  const cur = inputCurrency();
+  if (!entered) { el.textContent = ''; return; }
+  if (entered.error) { el.textContent = entered.error; return; }
+  if (cur !== 'RON') el.textContent = `≈ ${formatRon(entered.bani)} (1 ${cur} = ${rateFor(cur).toFixed(4)} RON)`;
+  else el.textContent = shownCurrency() !== 'RON' ? `≈ ${formatMoney(entered.bani)}` : '';
 }
+
+// "Move cash to card" starts with all your cash filled in, in whichever currency is picked.
+let prefill = null;
+function fillPrefill() {
+  if (prefill === null) { $('#fin-amount').value = ''; return; }
+  const rate = rateFor(inputCurrency()) || 1;
+  $('#fin-amount').value = (prefill / 100 / rate).toFixed(2);
+}
+$('#fin-input-currency').addEventListener('change', () => {
+  if (prefill !== null) fillPrefill();
+  if (inputCurrency() !== 'RON' && !rateFor(inputCurrency())) refreshPrice(true).then(() => { updateConvertedHint(); updateBtcHint(); });
+  updateConvertedHint();
+  updateBtcHint();
+  $('#fin-sheet-error').textContent = '';
+  $('#fin-amount').focus();
+});
+$('#fin-amount').addEventListener('input', () => { prefill = null; });
+
 for (const id of ['#fin-amount', '#fin-btc']) {
   $(id).addEventListener('input', () => { $('#fin-sheet-error').textContent = ''; updateBtcHint(); updateConvertedHint(); });
 }
@@ -410,8 +458,12 @@ $('#fin-sheet-form').addEventListener('submit', (e) => {
   const action = sheetAction;
   if (!action) return;
   const isBtc = action.type === 'buy' || action.type === 'sell';
-  const amount = parseAmount($('#fin-amount').value);
-  if (!amount) { $('#fin-sheet-error').textContent = 'Enter an amount in RON, like 5 or 0.04.'; return; }
+  const entered = enteredAmount();
+  if (!entered) { $('#fin-sheet-error').textContent = 'Enter an amount, like 5 or 0.04.'; return; }
+  if (entered.error) { $('#fin-sheet-error').textContent = entered.error; return; }
+  // "Move cash to card" with the filled-in amount untouched moves exactly all your cash (no rounding leftovers).
+  const amount = action.type === 'move' && prefill !== null ? prefill : entered.bani;
+  if (!amount) { $('#fin-sheet-error').textContent = 'That amount is too small.'; return; }
   let sats = 0;
   if (isBtc) {
     sats = parseBtc($('#fin-btc').value);
@@ -440,6 +492,7 @@ $('#fin-sheet-form').addEventListener('submit', (e) => {
     key: `${date}|${String(at).padStart(15, '0')}`,
   };
   if (isBtc) tx.sats = sats;
+  if (entered.orig) tx.orig = entered.orig;   // e.g. { currency: 'EUR', amount: 1000 (cents), rate: 5.3525 }
   if (action.type === 'sell') {
     // The part of what you paid that this sale uses up (average cost), so gain/loss stays right.
     const { btc, btcCost } = state.totals;
@@ -451,12 +504,13 @@ $('#fin-sheet-form').addEventListener('submit', (e) => {
   // Show it straight away (the totals update by themselves).
   if (state.history) { state.history.unshift(tx); state.history.sort((a, b) => b.key.localeCompare(a.key)); renderHistory(); }
   if (state.chartTx && date >= state.chartFrom) { state.chartTx.unshift(tx); }
+  const typed = entered.orig ? `${moneyText(entered.orig.amount / 100, entered.orig.currency)} (${formatRon(amount)})` : formatRon(amount);
   toast({
-    add: `Added ${formatRon(amount)}.`,
-    move: `Moved ${formatRon(amount)} to card.`,
-    spend: `Spending of ${formatRon(amount)} recorded.`,
-    buy: `Bought ${formatBtc(sats)} for ${formatRon(amount)}.`,
-    sell: `Sold ${formatBtc(sats)} for ${formatRon(amount)}.`,
+    add: `Added ${typed}.`,
+    move: `Moved ${typed} to card.`,
+    spend: `Spending of ${typed} recorded.`,
+    buy: `Bought ${formatBtc(sats)} for ${typed}.`,
+    sell: `Sold ${formatBtc(sats)} for ${typed}.`,
   }[action.type]);
 });
 
@@ -565,9 +619,9 @@ function renderTx(tx) {
     // Bitcoin: the BTC amount, with the RON paid/received below it.
     amount.innerHTML = '<span></span><span class="tx-sub"></span>';
     amount.firstChild.textContent = formatBtc(tx.type === 'buy' ? tx.sats : -tx.sats, { sign: true });
-    amount.lastChild.textContent = formatMoney(tx.type === 'buy' ? -tx.amount : tx.amount, { sign: true });
+    amount.lastChild.textContent = txMoney(tx, tx.type === 'buy' ? -tx.amount : tx.amount, { sign: true });
   } else {
-    amount.textContent = tx.type === 'move' ? formatMoney(tx.amount) : formatMoney(tx.type === 'spend' ? -tx.amount : tx.amount, { sign: true });
+    amount.textContent = tx.type === 'move' ? txMoney(tx, tx.amount) : txMoney(tx, tx.type === 'spend' ? -tx.amount : tx.amount, { sign: true });
   }
   main.append(icon, text, amount);
   main.addEventListener('click', () => {
@@ -580,7 +634,8 @@ function renderTx(tx) {
     tools.className = 'tx-tools';
     const time = document.createElement('span');
     time.className = 'muted small';
-    time.textContent = `${formatDate(tx.date)}${tx.at ? ' · ' + new Date(tx.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Bucharest' }) : ''}`;
+    time.textContent = `${formatDate(tx.date)}${tx.at ? ' · ' + new Date(tx.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Bucharest' }) : ''}`
+      + (tx.orig ? ` · entered as ${moneyText(tx.orig.amount / 100, tx.orig.currency)} = ${formatRon(tx.amount)} (1 ${tx.orig.currency} = ${tx.orig.rate.toFixed(4)} RON)` : '');
     const del = document.createElement('button');
     del.type = 'button';
     del.className = 'delete-link';
@@ -593,7 +648,7 @@ function renderTx(tx) {
 }
 
 function deleteTx(tx) {
-  const what = `${describe(tx)}: ${formatRon(tx.amount)}${tx.sats ? `, ${formatBtc(tx.sats)}` : ''}${tx.note ? ` (${tx.note})` : ''}`;
+  const what = `${describe(tx)}: ${tx.orig ? `${moneyText(tx.orig.amount / 100, tx.orig.currency)} = ` : ''}${formatRon(tx.amount)}${tx.sats ? `, ${formatBtc(tx.sats)}` : ''}${tx.note ? ` (${tx.note})` : ''}`;
   if (!confirm(`Delete this entry?\n\n${what}\n\nYour totals will be corrected. This can't be undone.`)) return;
   state.open = null;
   state.history = state.history.filter((t) => t.id !== tx.id);

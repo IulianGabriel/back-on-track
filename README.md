@@ -15,7 +15,8 @@ and can be installed on the home screen.
 - **Finance:** savings on card, in cash and in bitcoin. Add, spend, move cash to card, or buy/sell
   bitcoin, each with an optional note and date. Bitcoin is shown at its live value in RON (price from
   CoinGecko), with your gain or loss compared to what you paid. Amounts can be shown in RON, EUR or USD
-  (switch at the top of Finance; everything is saved in RON and converted with today's rate). A ring chart for the card/cash split, a savings-over-time chart (7D / 1M / 3M / 1Y) and
+  (switch at the top of Finance; everything is saved in RON and converted with today's rate). Amounts
+  can also be typed in RON, EUR or USD; the original amount and rate are kept with the entry. A ring chart for the card/cash split, a savings-over-time chart (7D / 1M / 3M / 1Y) and
   what you added and spent this month.
 - **Achievements:** your own categories (name + emoji). Each category has its own page with the
   achievements as cards: title, date, description, up to 4 photos (tap for full screen) and up to 5 links.
@@ -54,7 +55,8 @@ All under `users/{yourUserId}/`:
 
 - `tasks/{id}`: text, section, order, the date it was last checked, and every date it was checked
 - `journal/{YYYY-MM-DD}`: that day's text
-- `finance/{id}`: one money movement (amounts are stored in bani, 1 RON = 100 bani)
+- `finance/{id}`: one money movement (amounts are stored in bani, 1 RON = 100 bani; if typed in EUR/USD,
+  `orig` keeps what was typed and the rate used)
 - `meta/finance`: current totals: card, cash, bitcoin (in satoshis) and what you paid for it
 - `achievementCategories/{id}` and `achievements/{id}` (with links and small photo thumbnails)
 - `achievementPhotos/{id}`: the full-size photos (shrunk JPEGs, loaded only when opened)

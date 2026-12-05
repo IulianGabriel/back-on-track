@@ -356,6 +356,13 @@ h2 .sub { font-weight: 400; font-size: 13px; margin-left: 4px; }
 .currency-note { margin: -10px 4px 12px; }
 .currency-note:empty { display: none; }
 #fin-amount-conv:empty { display: none; }
+.field .amount-row { display: flex; gap: 8px; }
+.field .amount-row input { flex: 1 1 auto; min-width: 0; width: auto; }
+.field .amount-row select {
+  flex: 0 0 108px; width: 108px; padding: 0 10px; border-radius: 10px; font-size: 16px; font-weight: 600;
+  background: var(--input); border: 1px solid var(--line); color: var(--text); color-scheme: dark;
+}
+.field .amount-row select:focus { outline: none; border-color: var(--green-dim); }
 
 /* Bitcoin account */
 .btc-account { margin-bottom: 14px; }

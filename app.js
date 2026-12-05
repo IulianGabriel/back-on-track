@@ -155,9 +155,11 @@ $('#import-file').addEventListener('change', async (e) => {
         && ['card', 'cash'].includes(t.account) && Number.isInteger(t.amount) && t.amount > 0
         && /^\d{4}-\d{2}-\d{2}$/.test(t.date) && typeof t.key === 'string'
         && (!['buy', 'sell'].includes(t.type) || (Number.isInteger(t.sats) && t.sats > 0)),
-    ).map(({ id, type, account, amount, sats, costDelta, note, date, at, key }) => ({
+    ).map(({ id, type, account, amount, sats, costDelta, orig, note, date, at, key }) => ({
       id, type, account, amount, note: note || '', date, at: at || 0, key,
       ...(sats ? { sats } : {}), ...(type === 'sell' ? { costDelta: Number(costDelta) || 0 } : {}),
+      ...(orig && ['EUR', 'USD'].includes(orig.currency) && Number.isInteger(orig.amount) && orig.rate > 0
+        ? { orig: { currency: orig.currency, amount: orig.amount, rate: Number(orig.rate) } } : {}),
     }));
     const ach = data.achievements || {};
     const backupCategories = (ach.categories || []).filter((c) => c && typeof c.id === 'string' && typeof c.name === 'string')

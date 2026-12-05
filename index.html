@@ -220,8 +220,15 @@
         <form id="fin-sheet-form" class="sheet" autocomplete="off">
           <h3 id="fin-sheet-title">Add</h3>
           <label class="field">
-            <span id="fin-amount-label">Amount (RON)</span>
-            <input id="fin-amount" inputmode="decimal" placeholder="0.00" enterkeyhint="next">
+            <span id="fin-amount-label">Amount</span>
+            <span class="amount-row">
+              <input id="fin-amount" inputmode="decimal" placeholder="0.00" enterkeyhint="next">
+              <select id="fin-input-currency" aria-label="Currency of the amount">
+                <option value="RON">RON</option>
+                <option value="EUR">€ EUR</option>
+                <option value="USD">$ USD</option>
+              </select>
+            </span>
             <span id="fin-amount-conv" class="muted small"></span>
           </label>
           <label class="field" id="fin-btc-field" hidden>
