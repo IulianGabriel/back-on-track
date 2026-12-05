@@ -325,6 +325,16 @@ export async function importAchievements(uid, { categories, achievements, photos
   return ops.length;
 }
 
+// ---------- Settings ----------
+// users/{uid}/meta/settings: { currency: "RON" | "EUR" | "USD" } (how amounts are shown; they're saved in RON)
+
+const settingsDoc = (uid) => doc(db, 'users', uid, 'meta', 'settings');
+
+export function watchSettings(uid, onChange, onError) {
+  return onSnapshot(settingsDoc(uid), (snap) => onChange(snap.exists() ? snap.data() : {}), onError);
+}
+export const saveSettings = (uid, fields) => setDoc(settingsDoc(uid), fields, { merge: true });
+
 // ---------- Profile ----------
 
 const profileDoc = (uid) => doc(db, 'users', uid, 'meta', 'profile');

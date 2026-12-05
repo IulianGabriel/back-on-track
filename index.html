@@ -128,8 +128,14 @@
           <div class="today">Finance</div>
           <div class="muted small">Your savings, step by step</div>
         </div>
+        <div class="currency-switch" role="group" aria-label="Show amounts in">
+          <button class="cur-btn active" data-currency="RON" aria-label="Show amounts in Romanian lei">RON</button>
+          <button class="cur-btn" data-currency="EUR" aria-label="Show amounts in euro">€</button>
+          <button class="cur-btn" data-currency="USD" aria-label="Show amounts in US dollars">$</button>
+        </div>
       </header>
       <div class="progress"></div>
+      <p id="fin-currency-note" class="muted small currency-note"></p>
 
       <section class="card fin-hero">
         <div class="fin-hero-text">
@@ -216,6 +222,7 @@
           <label class="field">
             <span id="fin-amount-label">Amount (RON)</span>
             <input id="fin-amount" inputmode="decimal" placeholder="0.00" enterkeyhint="next">
+            <span id="fin-amount-conv" class="muted small"></span>
           </label>
           <label class="field" id="fin-btc-field" hidden>
             <span id="fin-btc-label">Bitcoin (BTC)</span>

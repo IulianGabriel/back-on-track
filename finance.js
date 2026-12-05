@@ -8,7 +8,11 @@ const PAGE = 20;                          // history entries per page
 const RANGES = { '7D': 7, '1M': 30, '3M': 90, '1Y': 365 };
 const COLORS = { card: '#5b8fd9', cash: '#3f9b62', btc: '#c47a2c' };   // checked for colour-blind safety on the dark background
 const SATS = 100_000_000;                 // satoshis in 1 BTC
-const PRICE_URL = 'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=ron,eur';
+const PRICE_URL = 'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=ron,eur,usd';
+// How amounts can be shown. Everything is saved in RON; EUR and USD are converted with today's rate
+// (worked out from the same CoinGecko prices: RON per EUR = BTC in RON ÷ BTC in EUR).
+const CURRENCIES = ['RON', 'EUR', 'USD'];
+const SYMBOLS = { EUR: '€', USD: '$' };
 const HISTORY_URL = (days) => `https://api.coingecko.com/api/v3/coins/bitcoin/market_chart?vs_currency=eur&days=${days}&interval=daily`;
 const PRICE_MAX_AGE = 3 * 60_000;         // refresh the price every 3 minutes while the app is open
 const SVG = 'http://www.w3.org/2000/svg';
@@ -17,7 +21,9 @@ const state = {
   uid: null,
   totals: { card: 0, cash: 0, btc: 0, btcCost: 0 },
   totalsLoaded: false,
-  price: loadSavedPrice(),   // { ron, eur, at } for 1 BTC, or null
+  price: loadSavedPrice(),   // { ron, eur, usd, at } for 1 BTC, or null
+  currency: loadSavedCurrency(),   // how amounts are shown: RON, EUR or USD
+  unsubscribeSettings: null,
   priceFailed: false,
   btcHistory: {},            // days → { at, eur: Map(date → EUR price at the end of that day) }
   unsubscribe: null,
@@ -32,11 +38,32 @@ const state = {
 
 // ---------- Money helpers ----------
 
-export function formatMoney(bani, { sign = false } = {}) {
-  const n = Math.abs(bani) / 100;
-  const text = n.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const prefix = bani < 0 ? '−' : sign && bani > 0 ? '+' : '';
-  return `${prefix}${text} RON`;
+// RON per 1 EUR / 1 USD, from the latest prices (null if not known yet).
+function rateFor(cur) {
+  if (cur === 'RON') return 1;
+  const p = state.price;
+  const other = p && p[cur.toLowerCase()];
+  return other > 0 ? p.ron / other : null;
+}
+// The currency amounts are shown in right now (RON until the exchange rate is known).
+const shownCurrency = () => (rateFor(state.currency) ? state.currency : 'RON');
+
+function moneyText(value, cur, sign, decimals = 2) {
+  const text = Math.abs(value).toLocaleString('en-GB', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+  const prefix = value < 0 ? '−' : sign && value > 0 ? '+' : '';
+  return cur === 'RON' ? `${prefix}${text} RON` : `${prefix}${SYMBOLS[cur]}${text}`;
+}
+
+// An amount (saved in bani) in the currency you chose to see, e.g. "1,234.56 RON", "€248.10", "$262.45".
+export function formatMoney(bani, { sign = false, decimals = 2 } = {}) {
+  const cur = shownCurrency();
+  const value = bani / 100 / rateFor(cur);
+  return moneyText(Math.abs(value) < 0.005 ? 0 : value, cur, sign, decimals);
+}
+
+// Always in RON: used in the forms and messages, which are about the RON you typed.
+export function formatRon(bani, { sign = false } = {}) {
+  return moneyText(bani / 100, 'RON', sign);
 }
 
 // "5", "5.5", "0,04", "1 234.50" → bani. Returns null if it isn't a valid positive amount.
@@ -78,6 +105,11 @@ function parseBtc(text) {
 function loadSavedPrice() {
   try { return JSON.parse(localStorage.getItem('btc-price')) || null; } catch { return null; }
 }
+function loadSavedCurrency() {
+  try { const c = localStorage.getItem('display-currency'); return CURRENCIES.includes(c) ? c : 'RON'; } catch { return 'RON'; }
+}
+// The price is needed when you have bitcoin, or to convert amounts to EUR/USD.
+const needsPrice = () => hasBtc() || state.currency !== 'RON' || !!sheetAction?.type?.match(/buy|sell/);
 
 const btcValue = (sats) => (state.price ? Math.round((sats / SATS) * state.price.ron * 100) : null);
 // Value of your bitcoin in bani; before any price has ever loaded, what you paid is used instead.
@@ -92,16 +124,49 @@ export function refreshPrice(force = false) {
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
     .then((j) => {
       if (!(j.bitcoin?.ron > 0 && j.bitcoin?.eur > 0)) throw new Error('No price in the answer');
-      state.price = { ron: j.bitcoin.ron, eur: j.bitcoin.eur, at: Date.now() };
+      state.price = { ron: j.bitcoin.ron, eur: j.bitcoin.eur, usd: j.bitcoin.usd, at: Date.now() };
       state.priceFailed = false;
       try { localStorage.setItem('btc-price', JSON.stringify(state.price)); } catch {}
     })
     .catch((err) => { state.priceFailed = true; console.warn('Bitcoin price not updated', err); })
-    .finally(() => { priceRequest = null; renderTotals(); renderChart(); });
+    .finally(() => { priceRequest = null; renderAll(); });
   return priceRequest;
 }
-setInterval(() => { if (!document.hidden && state.uid && hasBtc()) refreshPrice(); }, 60_000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && state.uid && hasBtc()) refreshPrice(); });
+setInterval(() => { if (!document.hidden && state.uid && needsPrice()) refreshPrice(); }, 60_000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && state.uid && needsPrice()) refreshPrice(); });
+
+// ---------- Which currency amounts are shown in ----------
+
+function renderAll() {
+  renderCurrencySwitch();
+  renderTotals();
+  renderChart();
+  if (state.history) renderHistory();
+}
+
+function renderCurrencySwitch() {
+  for (const b of document.querySelectorAll('.cur-btn')) {
+    const active = b.dataset.currency === state.currency;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', active);
+  }
+  const note = $('#fin-currency-note');
+  const cur = state.currency;
+  if (cur === 'RON') note.textContent = '';
+  else if (!rateFor(cur)) note.textContent = state.priceFailed ? `Couldn't load the ${cur} rate, so amounts are in RON for now.` : `Loading the ${cur} rate…`;
+  else note.textContent = `Saved in RON, shown in ${cur} · 1 ${cur} = ${rateFor(cur).toFixed(4)} RON`;
+}
+
+function setCurrency(cur) {
+  if (!CURRENCIES.includes(cur) || cur === state.currency) return;
+  state.currency = cur;
+  try { localStorage.setItem('display-currency', cur); } catch {}
+  if (state.uid) store.saveSettings(state.uid, { currency: cur }).catch(reportError);
+  if (cur !== 'RON' && (!rateFor(cur) || Date.now() - (state.price?.at || 0) > PRICE_MAX_AGE)) refreshPrice(true);
+  renderAll();
+}
+
+for (const b of document.querySelectorAll('.cur-btn')) b.addEventListener('click', () => setCurrency(b.dataset.currency));
 
 function ago(ms) {
   const min = Math.round((Date.now() - ms) / 60_000);
@@ -125,15 +190,27 @@ export function start(uid) {
   state.unsubscribe = store.watchFinanceTotals(uid, (totals) => {
     state.totals = totals;
     state.totalsLoaded = true;
-    if (hasBtc()) refreshPrice();
+    if (needsPrice()) refreshPrice();
     renderTotals();
     renderChart();
   }, reportError);
+  // The currency choice is saved in your account, so it's the same on your phone and PC.
+  state.unsubscribeSettings = store.watchSettings(uid, (settings) => {
+    const cur = CURRENCIES.includes(settings.currency) ? settings.currency : 'RON';
+    if (cur === state.currency) return;
+    state.currency = cur;
+    try { localStorage.setItem('display-currency', cur); } catch {}
+    if (needsPrice()) refreshPrice();
+    renderAll();
+  }, reportError);
+  renderCurrencySwitch();
 }
 
 export function stop() {
   if (state.unsubscribe) state.unsubscribe();
+  if (state.unsubscribeSettings) state.unsubscribeSettings();
   state.unsubscribe = null;
+  state.unsubscribeSettings = null;
   state.uid = null;
   state.shown = false;
 }
@@ -141,7 +218,7 @@ export function stop() {
 export function onShow() {
   if (!state.uid) return;
   state.shown = true;
-  if (hasBtc()) refreshPrice();
+  if (needsPrice()) refreshPrice();
   if (!state.history && !state.loadingHistory) loadHistory();
   if (!state.chartTx) loadChart();
   else renderChart();
@@ -236,7 +313,7 @@ function renderBtcAccount() {
   }
   const p = state.price;
   $('#fin-btc-price').textContent = !p ? (state.priceFailed ? "Couldn't load the bitcoin price. Check your internet." : 'Loading the bitcoin price…')
-    : `1 BTC = ${formatMoney(Math.round(p.ron * 100)).replace('.00 RON', ' RON')} · updated ${ago(p.at)}${state.priceFailed ? ' (offline)' : ''}`;
+    : `1 BTC = ${formatMoney(Math.round(p.ron * 100), { decimals: 0 })} · updated ${ago(p.at)}${state.priceFailed ? ' (offline)' : ''}`;
 }
 
 $('#fin-btc-refresh').addEventListener('click', () => {
@@ -285,9 +362,10 @@ function openSheet(key) {
   $('#fin-date').value = romanianDate();
   $('#fin-date').max = romanianDate();
   $('#fin-sheet-hint').textContent = action.type === 'move'
-    ? `All your cash (${formatMoney(state.totals.cash)}) is filled in. Change it to move only part.`
+    ? `All your cash (${formatRon(state.totals.cash)}) is filled in. Change it to move only part.`
     : action.type === 'sell' ? `You have ${formatBtc(state.totals.btc)}.` : '';
   updateBtcHint();
+  updateConvertedHint();
   if (isBtc) refreshPrice().then(updateBtcHint);   // so the "about … at today's price" check works the first time too
   $('#fin-sheet-error').textContent = '';
   sheet.hidden = false;
@@ -305,11 +383,17 @@ function updateBtcHint() {
     if (bani) hint.textContent = `At today's price that's about ${formatBtc(Math.round((bani / 100 / state.price.ron) * SATS))}. Use the exact amount from your order.`;
   } else {
     const sats = parseBtc($('#fin-btc').value);
-    if (sats) hint.textContent = `At today's price that's about ${formatMoney(btcValue(sats))}.`;
+    if (sats) hint.textContent = `At today's price that's about ${formatRon(btcValue(sats))}.`;
   }
 }
+// When amounts are shown in EUR/USD, show what the RON you type is worth in that currency.
+function updateConvertedHint() {
+  const bani = parseAmount($('#fin-amount').value);
+  const cur = shownCurrency();
+  $('#fin-amount-conv').textContent = bani && cur !== 'RON' ? `≈ ${formatMoney(bani)}` : '';
+}
 for (const id of ['#fin-amount', '#fin-btc']) {
-  $(id).addEventListener('input', () => { $('#fin-sheet-error').textContent = ''; updateBtcHint(); });
+  $(id).addEventListener('input', () => { $('#fin-sheet-error').textContent = ''; updateBtcHint(); updateConvertedHint(); });
 }
 
 function closeSheet() {
@@ -336,7 +420,7 @@ $('#fin-sheet-form').addEventListener('submit', (e) => {
   const account = isBtc ? $('#fin-account').value : action.account;
   const where = (acc) => (acc === 'card' ? 'on your card' : 'in cash');
   if ((action.type === 'spend' || action.type === 'move' || action.type === 'buy') && amount > state.totals[account]) {
-    if (!confirm(`That's more than you have ${where(account)} (${formatMoney(state.totals[account])}). Save it anyway?`)) return;
+    if (!confirm(`That's more than you have ${where(account)} (${formatRon(state.totals[account])}). Save it anyway?`)) return;
   }
   if (action.type === 'sell' && sats > state.totals.btc) {
     if (!confirm(`That's more bitcoin than you have (${formatBtc(state.totals.btc)}). Save it anyway?`)) return;
@@ -368,11 +452,11 @@ $('#fin-sheet-form').addEventListener('submit', (e) => {
   if (state.history) { state.history.unshift(tx); state.history.sort((a, b) => b.key.localeCompare(a.key)); renderHistory(); }
   if (state.chartTx && date >= state.chartFrom) { state.chartTx.unshift(tx); }
   toast({
-    add: `Added ${formatMoney(amount)}.`,
-    move: `Moved ${formatMoney(amount)} to card.`,
-    spend: `Spending of ${formatMoney(amount)} recorded.`,
-    buy: `Bought ${formatBtc(sats)} for ${formatMoney(amount)}.`,
-    sell: `Sold ${formatBtc(sats)} for ${formatMoney(amount)}.`,
+    add: `Added ${formatRon(amount)}.`,
+    move: `Moved ${formatRon(amount)} to card.`,
+    spend: `Spending of ${formatRon(amount)} recorded.`,
+    buy: `Bought ${formatBtc(sats)} for ${formatRon(amount)}.`,
+    sell: `Sold ${formatBtc(sats)} for ${formatRon(amount)}.`,
   }[action.type]);
 });
 
@@ -509,7 +593,7 @@ function renderTx(tx) {
 }
 
 function deleteTx(tx) {
-  const what = `${describe(tx)}: ${formatMoney(tx.amount)}${tx.sats ? `, ${formatBtc(tx.sats)}` : ''}${tx.note ? ` (${tx.note})` : ''}`;
+  const what = `${describe(tx)}: ${formatRon(tx.amount)}${tx.sats ? `, ${formatBtc(tx.sats)}` : ''}${tx.note ? ` (${tx.note})` : ''}`;
   if (!confirm(`Delete this entry?\n\n${what}\n\nYour totals will be corrected. This can't be undone.`)) return;
   state.open = null;
   state.history = state.history.filter((t) => t.id !== tx.id);

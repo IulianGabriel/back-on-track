@@ -349,6 +349,14 @@ h2 .sub { font-weight: 400; font-size: 13px; margin-left: 4px; }
 .tx-amount.move { color: var(--muted); }
 .tx-tools { display: flex; justify-content: space-between; align-items: center; padding: 0 10px 10px 56px; }
 
+/* Currency switch (Finance) */
+.currency-switch { display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); flex: none; }
+.cur-btn { min-width: 40px; padding: 6px 9px; border-radius: 7px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.cur-btn.active { background: var(--line); color: var(--text); }
+.currency-note { margin: -10px 4px 12px; }
+.currency-note:empty { display: none; }
+#fin-amount-conv:empty { display: none; }
+
 /* Bitcoin account */
 .btc-account { margin-bottom: 14px; }
 .btc-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
