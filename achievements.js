@@ -2,7 +2,7 @@
 // Overview: the list of categories. Tap one to open its page with the achievements as cards
 // (title, date, description, photos and links). The phone's back button goes back to the overview.
 import * as store from './db.js';
-import { $, romanianDate, formatDate, toast, reportError } from './util.js';
+import { $, romanianDate, formatDate, toast, reportError, focusSoon } from './util.js';
 
 const MAX_PHOTOS = 4;
 const MAX_LINKS = 5;
@@ -379,7 +379,7 @@ function openAchievementSheet(achievement, categoryId = null) {
   $('#ach-delete').hidden = !achievement;
   $('#ach-sheet-error').textContent = '';
   achSheet.hidden = false;
-  if (!achievement) setTimeout(() => $('#ach-title').focus(), 50);
+  if (!achievement) focusSoon($('#ach-title'));
 }
 
 const closeAchievementSheet = () => { achSheet.hidden = true; state.editingAchievement = null; };
@@ -502,15 +502,20 @@ $('#ach-form').addEventListener('submit', (e) => {
   for (const p of addPhotos) fullCache.set(p.id, p.full);
   const removePhotoIds = (editing?.photos || []).map((p) => p.id).filter((id) => !achievement.photos.some((p) => p.id === id));
   closeAchievementSheet();
+  // Show it right away; the database confirms a moment later.
+  state.achievements = [...state.achievements.filter((x) => x.id !== achievement.id), achievement];
   store.saveAchievement(state.uid, achievement, !editing, { addPhotos, removePhotoIds }).catch(reportError);
   toast(editing ? 'Saved.' : 'Achievement added.');
   if (state.openCategory !== achievement.categoryId) openCategory(achievement.categoryId);   // show where it went
+  else render();
 });
 
 $('#ach-delete').addEventListener('click', () => {
   const a = state.editingAchievement;
   if (!a || !confirm(`Delete "${a.title}"?\n\nThis can't be undone.`)) return;
   closeAchievementSheet();
+  state.achievements = state.achievements.filter((x) => x.id !== a.id);
+  render();
   store.deleteAchievement(state.uid, a).then(() => toast('Achievement deleted.')).catch(reportError);
 });
 
@@ -686,7 +691,7 @@ function openCategorySheet(category) {
   $('#cat-delete').hidden = !category;
   $('#cat-sheet-error').textContent = '';
   catSheet.hidden = false;
-  if (!category) setTimeout(() => $('#cat-name').focus(), 50);
+  if (!category) focusSoon($('#cat-name'));
 }
 
 const closeCategorySheet = () => { catSheet.hidden = true; state.editingCategory = null; };
@@ -705,9 +710,11 @@ $('#cat-form').addEventListener('submit', (e) => {
     order: editing?.order ?? Date.now(),
   };
   closeCategorySheet();
+  // Show it right away; the database confirms a moment later.
+  state.categories = [...state.categories.filter((c) => c.id !== category.id), category];
   store.saveCategory(state.uid, category, !editing).catch(reportError);
   toast(editing ? 'Saved.' : 'Category added.');
-  if (!editing) openCategory(category.id);
+  if (!editing) openCategory(category.id); else render();
 });
 
 $('#cat-delete').addEventListener('click', () => {
@@ -719,7 +726,10 @@ $('#cat-delete').addEventListener('click', () => {
     : `Delete the category "${c.name}"?`;
   if (!confirm(question)) return;
   closeCategorySheet();
-  if (state.openCategory === c.id) backToOverview();
+  // Remove it from the screen right away; the database confirms a moment later.
+  state.categories = state.categories.filter((x) => x.id !== c.id);
+  state.achievements = state.achievements.filter((x) => !items.includes(x));
+  if (state.openCategory === c.id) backToOverview(); else render();
   store.deleteCategory(state.uid, c.id, items)
     .then(() => toast(items.length ? `Category and ${plural(items.length)} deleted.` : 'Category deleted.'))
     .catch(reportError);

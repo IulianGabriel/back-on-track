@@ -36,6 +36,14 @@ export function formatDate(ymd, { weekday = 'long', day = 'numeric', month = 'lo
   }).format(new Date(Date.UTC(y, m - 1, d)));
 }
 
+// Put the cursor in a form field once the form has opened, unless you've already clicked into another field.
+export function focusSoon(el, delay = 50) {
+  setTimeout(() => {
+    const active = document.activeElement;
+    if (!active || active === document.body || !active.matches('input, textarea, select')) el.focus();
+  }, delay);
+}
+
 export function toast(message, ms = 3000) {
   const el = $('#toast');
   el.textContent = message;

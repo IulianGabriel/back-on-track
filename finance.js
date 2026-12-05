@@ -2,7 +2,7 @@
 // and charts. Entries stay forever unless you delete one yourself.
 // Bitcoin's value in RON uses the live price from CoinGecko (free, no account needed).
 import * as store from './db.js';
-import { $, romanianDate, addDays, formatDate, toast, reportError } from './util.js';
+import { $, romanianDate, addDays, formatDate, toast, reportError, focusSoon } from './util.js';
 
 const PAGE = 20;                          // history entries per page
 const RANGES = { '7D': 7, '1M': 30, '3M': 90, '1Y': 365 };
@@ -141,7 +141,9 @@ const hasBtc = () => state.totals.btc > 0 || state.totals.btcCost !== 0;
 
 let priceRequest = null;
 export function refreshPrice(force = false) {
-  if (!force && state.price && Date.now() - state.price.at < PRICE_MAX_AGE) return Promise.resolve();
+  // A saved price is reused for a few minutes, unless it's missing a rate we need (e.g. saved by an older version).
+  const complete = state.price && state.price.eur > 0 && state.price.usd > 0;
+  if (!force && complete && Date.now() - state.price.at < PRICE_MAX_AGE) return Promise.resolve();
   if (priceRequest) return priceRequest;
   priceRequest = fetch(PRICE_URL)
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
@@ -395,7 +397,7 @@ function openSheet(key) {
   if (isBtc) refreshPrice().then(updateBtcHint);   // so the "about … at today's price" check works the first time too
   $('#fin-sheet-error').textContent = '';
   sheet.hidden = false;
-  setTimeout(() => $(action.type === 'sell' ? '#fin-btc' : '#fin-amount').focus(), 50);
+  focusSoon($(action.type === 'sell' ? '#fin-btc' : '#fin-amount'));
 }
 
 // For bitcoin: show what today's price would give, as a check (fees mean the real amount differs a little).
@@ -427,12 +429,22 @@ function updateConvertedHint() {
 let prefill = null;
 function fillPrefill() {
   if (prefill === null) { $('#fin-amount').value = ''; return; }
-  const rate = rateFor(inputCurrency()) || 1;
-  $('#fin-amount').value = (prefill / 100 / rate).toFixed(2);
+  const rate = rateFor(inputCurrency());
+  // Without the rate yet, leave it empty (it fills in as soon as the rate arrives) rather than show a wrong number.
+  $('#fin-amount').value = rate ? (prefill / 100 / rate).toFixed(2) : '';
 }
 $('#fin-input-currency').addEventListener('change', () => {
   if (prefill !== null) fillPrefill();
-  if (inputCurrency() !== 'RON' && !rateFor(inputCurrency())) refreshPrice(true).then(() => { updateConvertedHint(); updateBtcHint(); });
+  if (inputCurrency() !== 'RON' && !rateFor(inputCurrency())) {
+    $('#fin-amount-conv').textContent = `Loading the ${inputCurrency()} rate…`;
+    refreshPrice(true).then(() => {
+      if (prefill !== null) fillPrefill();
+      updateConvertedHint();
+      updateBtcHint();
+      if (!rateFor(inputCurrency())) $('#fin-amount-conv').textContent = `Couldn't load the ${inputCurrency()} rate. Enter the amount in RON instead.`;
+    });
+    return;
+  }
   updateConvertedHint();
   updateBtcHint();
   $('#fin-sheet-error').textContent = '';
@@ -462,7 +474,7 @@ $('#fin-sheet-form').addEventListener('submit', (e) => {
   if (!entered) { $('#fin-sheet-error').textContent = 'Enter an amount, like 5 or 0.04.'; return; }
   if (entered.error) { $('#fin-sheet-error').textContent = entered.error; return; }
   // "Move cash to card" with the filled-in amount untouched moves exactly all your cash (no rounding leftovers).
-  const amount = action.type === 'move' && prefill !== null ? prefill : entered.bani;
+  const amount = action.type === 'move' && prefill !== null && $('#fin-amount').value ? prefill : entered.bani;
   if (!amount) { $('#fin-sheet-error').textContent = 'That amount is too small.'; return; }
   let sats = 0;
   if (isBtc) {
