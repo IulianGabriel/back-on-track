@@ -138,10 +138,11 @@
           <ul class="legend">
             <li><span class="swatch swatch-card"></span>Card <b id="fin-legend-card"></b></li>
             <li><span class="swatch swatch-cash"></span>Cash <b id="fin-legend-cash"></b></li>
+            <li id="fin-legend-btc-row" hidden><span class="swatch swatch-btc"></span>Bitcoin <b id="fin-legend-btc"></b></li>
           </ul>
         </div>
         <div class="donut-wrap">
-          <svg id="fin-donut" viewBox="0 0 100 100" role="img" aria-label="Split of savings between card and cash"></svg>
+          <svg id="fin-donut" viewBox="0 0 100 100" role="img" aria-label="How your savings are split"></svg>
           <div id="fin-donut-label" class="donut-label"></div>
         </div>
       </section>
@@ -165,6 +166,25 @@
         </section>
       </div>
       <button class="fin-move" data-fin-action="move">⇄ Move cash to card</button>
+
+      <section class="card account btc-account">
+        <div class="btc-top">
+          <div>
+            <div class="account-name"><span class="swatch swatch-btc"></span>Bitcoin</div>
+            <div id="fin-btc-value" class="account-value"></div>
+            <div id="fin-btc-amount" class="muted small"></div>
+          </div>
+          <div class="account-actions btc-actions">
+            <button class="fin-btn add" data-fin-action="btc-buy">Buy</button>
+            <button class="fin-btn spend" data-fin-action="btc-sell">Sell</button>
+          </div>
+        </div>
+        <div id="fin-btc-gain" class="btc-gain"></div>
+        <div class="btc-price-row">
+          <span id="fin-btc-price" class="muted small"></span>
+          <button id="fin-btc-refresh" class="link" aria-label="Update the bitcoin price" title="Update the price">↻</button>
+        </div>
+      </section>
 
       <section class="card fin-chart-card">
         <div class="card-head">
@@ -194,8 +214,20 @@
         <form id="fin-sheet-form" class="sheet" autocomplete="off">
           <h3 id="fin-sheet-title">Add</h3>
           <label class="field">
-            <span>Amount (RON)</span>
+            <span id="fin-amount-label">Amount (RON)</span>
             <input id="fin-amount" inputmode="decimal" placeholder="0.00" enterkeyhint="next">
+          </label>
+          <label class="field" id="fin-btc-field" hidden>
+            <span id="fin-btc-label">Bitcoin (BTC)</span>
+            <input id="fin-btc" inputmode="decimal" placeholder="0.00000000" enterkeyhint="next">
+            <span id="fin-btc-hint" class="muted small"></span>
+          </label>
+          <label class="field" id="fin-account-field" hidden>
+            <span id="fin-account-label">Paid from</span>
+            <select id="fin-account">
+              <option value="card">Card</option>
+              <option value="cash">Cash</option>
+            </select>
           </label>
           <p id="fin-sheet-hint" class="muted small"></p>
           <label class="field">
@@ -352,10 +384,11 @@
           <ul class="legend">
             <li><span class="swatch swatch-card"></span>Card <b id="pf-legend-card"></b></li>
             <li><span class="swatch swatch-cash"></span>Cash <b id="pf-legend-cash"></b></li>
+            <li id="pf-legend-btc-row" hidden><span class="swatch swatch-btc"></span>Bitcoin <b id="pf-legend-btc"></b></li>
           </ul>
         </div>
         <div class="donut-wrap">
-          <svg id="pf-donut" viewBox="0 0 100 100" role="img" aria-label="Split of savings between card and cash"></svg>
+          <svg id="pf-donut" viewBox="0 0 100 100" role="img" aria-label="How your savings are split"></svg>
           <div id="pf-donut-label" class="donut-label"></div>
         </div>
       </button>

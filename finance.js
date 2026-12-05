@@ -1,17 +1,25 @@
-// The Finance tab: savings on card and in cash, every movement with an optional note, and charts.
-// Entries stay forever unless you delete one yourself.
+// The Finance tab: savings on card, in cash and in bitcoin, every movement with an optional note,
+// and charts. Entries stay forever unless you delete one yourself.
+// Bitcoin's value in RON uses the live price from CoinGecko (free, no account needed).
 import * as store from './db.js';
 import { $, romanianDate, addDays, formatDate, toast, reportError } from './util.js';
 
 const PAGE = 20;                          // history entries per page
 const RANGES = { '7D': 7, '1M': 30, '3M': 90, '1Y': 365 };
-const COLORS = { card: '#5b8fd9', cash: '#3f9b62' };   // checked for colour-blind safety on the dark background
+const COLORS = { card: '#5b8fd9', cash: '#3f9b62', btc: '#c47a2c' };   // checked for colour-blind safety on the dark background
+const SATS = 100_000_000;                 // satoshis in 1 BTC
+const PRICE_URL = 'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=ron,eur';
+const HISTORY_URL = (days) => `https://api.coingecko.com/api/v3/coins/bitcoin/market_chart?vs_currency=eur&days=${days}&interval=daily`;
+const PRICE_MAX_AGE = 3 * 60_000;         // refresh the price every 3 minutes while the app is open
 const SVG = 'http://www.w3.org/2000/svg';
 
 const state = {
   uid: null,
-  totals: { card: 0, cash: 0 },
+  totals: { card: 0, cash: 0, btc: 0, btcCost: 0 },
   totalsLoaded: false,
+  price: loadSavedPrice(),   // { ron, eur, at } for 1 BTC, or null
+  priceFailed: false,
+  btcHistory: {},            // days → { at, eur: Map(date → EUR price at the end of that day) }
   unsubscribe: null,
   history: null, hasMore: false, loadingHistory: false,
   range: '7D',
@@ -48,12 +56,68 @@ function parseAmount(text) {
 
 const toInput = (bani) => (bani / 100).toFixed(2);
 
+// 123456 satoshis → "0.00123456 BTC" (trailing zeros dropped, at least 2 decimals)
+export function formatBtc(sats, { sign = false } = {}) {
+  let text = (Math.abs(sats) / SATS).toFixed(8).replace(/0+$/, '');
+  if (/\.\d?$/.test(text)) text = (Math.abs(sats) / SATS).toFixed(2);
+  const prefix = sats < 0 ? '−' : sign && sats > 0 ? '+' : '';
+  return `${prefix}${text} BTC`;
+}
+
+// "0.00123", "0,00123" → satoshis. Returns null if it isn't a valid positive amount.
+function parseBtc(text) {
+  const s = text.trim().replace(/\s/g, '').replace(',', '.');
+  if (!/^\d+(\.\d{0,8})?$|^\.\d{1,8}$/.test(s)) return null;
+  const [whole, frac = ''] = s.split('.');
+  const sats = Number(whole || 0) * SATS + Number((frac + '00000000').slice(0, 8));
+  return sats > 0 ? sats : null;
+}
+
+// ---------- Live bitcoin price ----------
+
+function loadSavedPrice() {
+  try { return JSON.parse(localStorage.getItem('btc-price')) || null; } catch { return null; }
+}
+
+const btcValue = (sats) => (state.price ? Math.round((sats / SATS) * state.price.ron * 100) : null);
+// Value of your bitcoin in bani; before any price has ever loaded, what you paid is used instead.
+const btcValueOrCost = () => btcValue(state.totals.btc) ?? (state.totals.btc > 0 ? state.totals.btcCost : 0);
+const hasBtc = () => state.totals.btc > 0 || state.totals.btcCost !== 0;
+
+let priceRequest = null;
+export function refreshPrice(force = false) {
+  if (!force && state.price && Date.now() - state.price.at < PRICE_MAX_AGE) return Promise.resolve();
+  if (priceRequest) return priceRequest;
+  priceRequest = fetch(PRICE_URL)
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    .then((j) => {
+      if (!(j.bitcoin?.ron > 0 && j.bitcoin?.eur > 0)) throw new Error('No price in the answer');
+      state.price = { ron: j.bitcoin.ron, eur: j.bitcoin.eur, at: Date.now() };
+      state.priceFailed = false;
+      try { localStorage.setItem('btc-price', JSON.stringify(state.price)); } catch {}
+    })
+    .catch((err) => { state.priceFailed = true; console.warn('Bitcoin price not updated', err); })
+    .finally(() => { priceRequest = null; renderTotals(); renderChart(); });
+  return priceRequest;
+}
+setInterval(() => { if (!document.hidden && state.uid && hasBtc()) refreshPrice(); }, 60_000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && state.uid && hasBtc()) refreshPrice(); });
+
+function ago(ms) {
+  const min = Math.round((Date.now() - ms) / 60_000);
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  const h = Math.round(min / 60);
+  if (h < 24) return `${h} h ago`;
+  return formatDate(romanianDate(new Date(ms)), { weekday: false, year: false });
+}
+
 // ---------- Start / stop ----------
 
 export function start(uid) {
   stop();
   state.uid = uid;
-  state.totals = { card: 0, cash: 0 };
+  state.totals = { card: 0, cash: 0, btc: 0, btcCost: 0 };
   state.totalsLoaded = false;
   state.history = null;
   state.chartTx = null;
@@ -61,6 +125,7 @@ export function start(uid) {
   state.unsubscribe = store.watchFinanceTotals(uid, (totals) => {
     state.totals = totals;
     state.totalsLoaded = true;
+    if (hasBtc()) refreshPrice();
     renderTotals();
     renderChart();
   }, reportError);
@@ -76,6 +141,7 @@ export function stop() {
 export function onShow() {
   if (!state.uid) return;
   state.shown = true;
+  if (hasBtc()) refreshPrice();
   if (!state.history && !state.loadingHistory) loadHistory();
   if (!state.chartTx) loadChart();
   else renderChart();
@@ -101,25 +167,34 @@ function renderTotals() {
   $('#fin-cash').textContent = formatMoney(cash);
   $('#fin-card').classList.toggle('negative', card < 0);
   $('#fin-cash').classList.toggle('negative', cash < 0);
+  renderBtcAccount();
   renderHero('fin');   // Finance tab
   renderHero('pf');    // the same card on the Profile tab
 }
 
 function renderHero(prefix) {
   const { card, cash } = state.totals;
-  const total = card + cash;
+  const btc = btcValueOrCost();
+  const total = card + cash + btc;
   const totalEl = $(`#${prefix}-total`);
   totalEl.textContent = state.totalsLoaded ? formatMoney(total) : '…';
   totalEl.classList.toggle('negative', total < 0);
   $(`#${prefix}-legend-card`).textContent = formatMoney(card);
   $(`#${prefix}-legend-cash`).textContent = formatMoney(cash);
-  renderDonut(prefix, Math.max(card, 0), Math.max(cash, 0));
+  $(`#${prefix}-legend-btc`).textContent = formatMoney(btc);
+  $(`#${prefix}-legend-btc-row`).hidden = !hasBtc();
+  renderDonut(prefix, [
+    ['card', 'Card', 'on card', Math.max(card, 0)],
+    ['cash', 'Cash', 'in cash', Math.max(cash, 0)],
+    ['btc', 'Bitcoin', 'in bitcoin', Math.max(btc, 0)],
+  ]);
 }
 
-function renderDonut(prefix, card, cash) {
+function renderDonut(prefix, parts) {
   const svg = $(`#${prefix}-donut`);
   svg.replaceChildren();
-  const r = 42, c = 2 * Math.PI * r, sum = card + cash;
+  const r = 42, c = 2 * Math.PI * r;
+  const sum = parts.reduce((s, p) => s + p[3], 0);
   const ring = (color, len, offset, title) => {
     const el = document.createElementNS(SVG, 'circle');
     Object.entries({
@@ -130,15 +205,44 @@ function renderDonut(prefix, card, cash) {
     svg.append(el);
   };
   ring('#22252a', c, 0);                              // empty track
-  if (sum > 0) {
-    const gap = card > 0 && cash > 0 ? 2.5 : 0;       // a small gap between the two parts
-    const cardLen = (card / sum) * c;
-    if (card > 0) ring(COLORS.card, Math.max(cardLen - gap, 0.5), 0, `Card: ${formatMoney(card)}`);
-    if (cash > 0) ring(COLORS.cash, Math.max(c - cardLen - gap, 0.5), cardLen, `Cash: ${formatMoney(cash)}`);
+  const shown = parts.filter((p) => p[3] > 0);
+  const gap = shown.length > 1 ? 2.5 : 0;            // a small gap between the parts
+  let offset = 0;
+  for (const [key, name, , value] of shown) {
+    const len = (value / sum) * c;
+    ring(COLORS[key], Math.max(len - gap, 0.5), offset, `${name}: ${formatMoney(value)}`);
+    offset += len;
   }
-  const pct = sum > 0 ? Math.round((card / sum) * 100) : null;
-  $(`#${prefix}-donut-label`).innerHTML = pct === null ? '' : `<b>${pct}%</b><span>on card</span>`;
+  // The middle shows the biggest part, e.g. "62% on card".
+  const biggest = shown.sort((a, b) => b[3] - a[3])[0];
+  $(`#${prefix}-donut-label`).innerHTML = !biggest ? ''
+    : `<b>${Math.round((biggest[3] / sum) * 100)}%</b><span>${biggest[2]}</span>`;
 }
+
+function renderBtcAccount() {
+  const { btc, btcCost } = state.totals;
+  const value = btcValue(btc);
+  $('#fin-btc-value').textContent = value === null ? (btc > 0 ? 'Price not loaded yet' : formatMoney(0)) : formatMoney(value);
+  $('#fin-btc-amount').textContent = formatBtc(btc);
+  const gainEl = $('#fin-btc-gain');
+  if (value !== null && btc > 0 && btcCost > 0) {
+    const gain = value - btcCost;
+    const pct = (gain / btcCost) * 100;
+    gainEl.textContent = `${formatMoney(gain, { sign: true })} (${gain >= 0 ? '+' : '−'}${Math.abs(pct).toFixed(1)}%) compared to what you paid (${formatMoney(btcCost)})`;
+    gainEl.className = 'btc-gain ' + (gain >= 0 ? 'up' : 'down');
+  } else {
+    gainEl.textContent = btc > 0 ? '' : 'Use Buy when you buy bitcoin, e.g. on OKX.';
+    gainEl.className = 'btc-gain muted';
+  }
+  const p = state.price;
+  $('#fin-btc-price').textContent = !p ? (state.priceFailed ? "Couldn't load the bitcoin price. Check your internet." : 'Loading the bitcoin price…')
+    : `1 BTC = ${formatMoney(Math.round(p.ron * 100)).replace('.00 RON', ' RON')} · updated ${ago(p.at)}${state.priceFailed ? ' (offline)' : ''}`;
+}
+
+$('#fin-btc-refresh').addEventListener('click', () => {
+  $('#fin-btc-price').textContent = 'Updating the price…';
+  refreshPrice(true);
+});
 
 // ---------- Add / spend / move ----------
 
@@ -151,6 +255,8 @@ const ACTIONS = {
   'spend-card': { title: 'Spent from card', type: 'spend', account: 'card', button: 'Save', note: 'What did you spend it on? (optional)' },
   'spend-cash': { title: 'Spent from cash', type: 'spend', account: 'cash', button: 'Save', note: 'What did you spend it on? (optional)' },
   move: { title: 'Move cash to card', type: 'move', account: 'cash', button: 'Move', note: 'Note (optional)' },
+  'btc-buy': { title: 'Bought bitcoin', type: 'buy', account: 'card', button: 'Save', note: 'Note, e.g. OKX (optional)' },
+  'btc-sell': { title: 'Sold bitcoin', type: 'sell', account: 'card', button: 'Save', note: 'Note (optional)' },
 };
 
 for (const btn of document.querySelectorAll('[data-fin-action]')) {
@@ -160,20 +266,50 @@ for (const btn of document.querySelectorAll('[data-fin-action]')) {
 function openSheet(key) {
   const action = ACTIONS[key];
   if (action.type === 'move' && state.totals.cash <= 0) { toast('There is no cash to move.'); return; }
+  if (action.type === 'sell' && state.totals.btc <= 0) { toast('You have no bitcoin to sell.'); return; }
+  const isBtc = action.type === 'buy' || action.type === 'sell';
   sheetAction = action;
   $('#fin-sheet-title').textContent = action.title;
   $('#fin-sheet-submit').textContent = action.button;
   $('#fin-sheet-submit').className = 'sheet-submit ' + action.type;
   $('#fin-note').placeholder = action.note;
+  $('#fin-amount-label').textContent = action.type === 'buy' ? 'You paid (RON)' : action.type === 'sell' ? 'You received (RON)' : 'Amount (RON)';
   $('#fin-amount').value = action.type === 'move' ? toInput(state.totals.cash) : '';
+  $('#fin-btc-field').hidden = !isBtc;
+  $('#fin-account-field').hidden = !isBtc;
+  $('#fin-btc-label').textContent = action.type === 'buy' ? 'Bitcoin you got (BTC)' : 'Bitcoin you sold (BTC)';
+  $('#fin-account-label').textContent = action.type === 'buy' ? 'Paid from' : 'Money went to';
+  $('#fin-account').value = 'card';
+  $('#fin-btc').value = '';
   $('#fin-note').value = '';
   $('#fin-date').value = romanianDate();
   $('#fin-date').max = romanianDate();
   $('#fin-sheet-hint').textContent = action.type === 'move'
-    ? `All your cash (${formatMoney(state.totals.cash)}) is filled in. Change it to move only part.` : '';
+    ? `All your cash (${formatMoney(state.totals.cash)}) is filled in. Change it to move only part.`
+    : action.type === 'sell' ? `You have ${formatBtc(state.totals.btc)}.` : '';
+  updateBtcHint();
+  if (isBtc) refreshPrice().then(updateBtcHint);   // so the "about … at today's price" check works the first time too
   $('#fin-sheet-error').textContent = '';
   sheet.hidden = false;
-  setTimeout(() => $('#fin-amount').focus(), 50);
+  setTimeout(() => $(action.type === 'sell' ? '#fin-btc' : '#fin-amount').focus(), 50);
+}
+
+// For bitcoin: show what today's price would give, as a check (fees mean the real amount differs a little).
+function updateBtcHint() {
+  const action = sheetAction;
+  const hint = $('#fin-btc-hint');
+  hint.textContent = '';
+  if (!action || !state.price || !(action.type === 'buy' || action.type === 'sell')) return;
+  if (action.type === 'buy') {
+    const bani = parseAmount($('#fin-amount').value);
+    if (bani) hint.textContent = `At today's price that's about ${formatBtc(Math.round((bani / 100 / state.price.ron) * SATS))}. Use the exact amount from your order.`;
+  } else {
+    const sats = parseBtc($('#fin-btc').value);
+    if (sats) hint.textContent = `At today's price that's about ${formatMoney(btcValue(sats))}.`;
+  }
+}
+for (const id of ['#fin-amount', '#fin-btc']) {
+  $(id).addEventListener('input', () => { $('#fin-sheet-error').textContent = ''; updateBtcHint(); });
 }
 
 function closeSheet() {
@@ -189,12 +325,21 @@ $('#fin-sheet-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const action = sheetAction;
   if (!action) return;
+  const isBtc = action.type === 'buy' || action.type === 'sell';
   const amount = parseAmount($('#fin-amount').value);
-  if (!amount) { $('#fin-sheet-error').textContent = 'Enter an amount, like 5 or 0.04.'; return; }
-  const from = action.account;
-  if ((action.type === 'spend' || action.type === 'move') && amount > state.totals[from]) {
-    const where = from === 'card' ? 'on your card' : 'in cash';
-    if (!confirm(`That's more than you have ${where} (${formatMoney(state.totals[from])}). Save it anyway?`)) return;
+  if (!amount) { $('#fin-sheet-error').textContent = 'Enter an amount in RON, like 5 or 0.04.'; return; }
+  let sats = 0;
+  if (isBtc) {
+    sats = parseBtc($('#fin-btc').value);
+    if (!sats) { $('#fin-sheet-error').textContent = 'Enter the bitcoin amount, like 0.00123 (it\'s in your order details).'; return; }
+  }
+  const account = isBtc ? $('#fin-account').value : action.account;
+  const where = (acc) => (acc === 'card' ? 'on your card' : 'in cash');
+  if ((action.type === 'spend' || action.type === 'move' || action.type === 'buy') && amount > state.totals[account]) {
+    if (!confirm(`That's more than you have ${where(account)} (${formatMoney(state.totals[account])}). Save it anyway?`)) return;
+  }
+  if (action.type === 'sell' && sats > state.totals.btc) {
+    if (!confirm(`That's more bitcoin than you have (${formatBtc(state.totals.btc)}). Save it anyway?`)) return;
   }
   const today = romanianDate();
   let date = $('#fin-date').value || today;
@@ -203,19 +348,32 @@ $('#fin-sheet-form').addEventListener('submit', (e) => {
   const tx = {
     id: crypto.randomUUID(),
     type: action.type,
-    account: action.account,
+    account,
     amount,
     note: $('#fin-note').value.trim().slice(0, 200),
     date,
     at,
     key: `${date}|${String(at).padStart(15, '0')}`,
   };
+  if (isBtc) tx.sats = sats;
+  if (action.type === 'sell') {
+    // The part of what you paid that this sale uses up (average cost), so gain/loss stays right.
+    const { btc, btcCost } = state.totals;
+    tx.costDelta = btc > 0 ? Math.min(btcCost, Math.round(btcCost * Math.min(sats, btc) / btc)) : 0;
+  }
   closeSheet();
   store.addFinanceEntry(state.uid, tx).then(refreshLists).catch(reportError);
+  if (isBtc) refreshPrice();
   // Show it straight away (the totals update by themselves).
   if (state.history) { state.history.unshift(tx); state.history.sort((a, b) => b.key.localeCompare(a.key)); renderHistory(); }
   if (state.chartTx && date >= state.chartFrom) { state.chartTx.unshift(tx); }
-  toast(action.type === 'add' ? `Added ${formatMoney(amount)}.` : action.type === 'move' ? `Moved ${formatMoney(amount)} to card.` : `Spending of ${formatMoney(amount)} recorded.`);
+  toast({
+    add: `Added ${formatMoney(amount)}.`,
+    move: `Moved ${formatMoney(amount)} to card.`,
+    spend: `Spending of ${formatMoney(amount)} recorded.`,
+    buy: `Bought ${formatBtc(sats)} for ${formatMoney(amount)}.`,
+    sell: `Sold ${formatBtc(sats)} for ${formatMoney(amount)}.`,
+  }[action.type]);
 });
 
 function refreshLists() {
@@ -244,8 +402,13 @@ async function loadHistory(more = false) {
   }
 }
 
-const describe = (tx) => tx.type === 'move' ? 'Moved cash to card'
-  : `${tx.type === 'add' ? 'Added to' : 'Spent from'} ${tx.account}`;
+const describe = (tx) => ({
+  move: 'Moved cash to card',
+  buy: `Bought bitcoin (paid from ${tx.account})`,
+  sell: `Sold bitcoin (money to ${tx.account})`,
+  add: `Added to ${tx.account}`,
+  spend: `Spent from ${tx.account}`,
+}[tx.type]);
 
 function renderHistory() {
   const list = $('#fin-history');
@@ -267,7 +430,8 @@ function renderHistory() {
   for (const [date, items] of days) {
     const head = document.createElement('div');
     head.className = 'day-head';
-    const net = items.reduce((s, t) => { const e = store.financeEffect(t); return s + e.card + e.cash; }, 0);
+    // Money that came in or went out that day (moving money between your own accounts doesn't count).
+    const net = items.reduce((s, t) => s + (t.type === 'add' ? t.amount : t.type === 'spend' ? -t.amount : 0), 0);
     const label = date === today ? 'Today' : date === addDays(today, -1) ? 'Yesterday'
       : formatDate(date, { weekday: 'short', month: 'short', year: date.slice(0, 4) === today.slice(0, 4) ? false : 'numeric' });
     head.innerHTML = `<span></span><span class="day-net"></span>`;
@@ -298,7 +462,7 @@ function renderTx(tx) {
   main.className = 'tx-main';
   const icon = document.createElement('span');
   icon.className = `tx-icon ${tx.type}`;
-  icon.textContent = tx.type === 'add' ? '+' : tx.type === 'spend' ? '−' : '⇄';
+  icon.textContent = { add: '+', spend: '−', move: '⇄', buy: '₿', sell: '₿' }[tx.type];
   const text = document.createElement('span');
   text.className = 'tx-text';
   const title = document.createElement('span');
@@ -313,7 +477,14 @@ function renderTx(tx) {
   }
   const amount = document.createElement('span');
   amount.className = `tx-amount ${tx.type}`;
-  amount.textContent = tx.type === 'move' ? formatMoney(tx.amount) : formatMoney(tx.type === 'spend' ? -tx.amount : tx.amount, { sign: true });
+  if (tx.type === 'buy' || tx.type === 'sell') {
+    // Bitcoin: the BTC amount, with the RON paid/received below it.
+    amount.innerHTML = '<span></span><span class="tx-sub"></span>';
+    amount.firstChild.textContent = formatBtc(tx.type === 'buy' ? tx.sats : -tx.sats, { sign: true });
+    amount.lastChild.textContent = formatMoney(tx.type === 'buy' ? -tx.amount : tx.amount, { sign: true });
+  } else {
+    amount.textContent = tx.type === 'move' ? formatMoney(tx.amount) : formatMoney(tx.type === 'spend' ? -tx.amount : tx.amount, { sign: true });
+  }
   main.append(icon, text, amount);
   main.addEventListener('click', () => {
     state.open = state.open === tx.id ? null : tx.id;
@@ -338,7 +509,7 @@ function renderTx(tx) {
 }
 
 function deleteTx(tx) {
-  const what = `${describe(tx).toLowerCase()}: ${formatMoney(tx.amount)}${tx.note ? ` (${tx.note})` : ''}`;
+  const what = `${describe(tx)}: ${formatMoney(tx.amount)}${tx.sats ? `, ${formatBtc(tx.sats)}` : ''}${tx.note ? ` (${tx.note})` : ''}`;
   if (!confirm(`Delete this entry?\n\n${what}\n\nYour totals will be corrected. This can't be undone.`)) return;
   state.open = null;
   state.history = state.history.filter((t) => t.id !== tx.id);
@@ -370,23 +541,55 @@ async function loadChart() {
   } catch (err) {
     console.error(err);
   }
+  if (hasBtc() || state.chartTx?.some((t) => t.sats)) loadBtcHistory(RANGES[state.range]);
 }
 
-// Works backwards from today's totals, so the line is always exact.
+// Bitcoin's price on each day of the chart (from CoinGecko, in EUR, converted to RON with today's rate).
+async function loadBtcHistory(days) {
+  const cached = state.btcHistory[days];
+  if (cached && Date.now() - cached.at < 30 * 60_000) return;
+  try {
+    const r = await fetch(HISTORY_URL(days));
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const j = await r.json();
+    const eur = new Map();
+    // Each point is the price at 00:00 UTC, i.e. how the day before ended.
+    for (const [ms, price] of j.prices || []) eur.set(addDays(new Date(ms).toISOString().slice(0, 10), -1), price);
+    state.btcHistory[days] = { at: Date.now(), eur };
+    renderChart();
+  } catch (err) {
+    console.warn('Bitcoin price history not loaded', err);
+  }
+}
+
+// Works backwards from today's totals, so the line is always exact. Bitcoin is valued at each
+// day's price (today: the live price; if the history can't load, today's price is used for every day).
 function buildPoints() {
   const today = romanianDate();
   const days = RANGES[state.range];
-  const byDay = new Map();
+  const money = new Map(), sats = new Map();
   for (const tx of state.chartTx) {
     const e = store.financeEffect(tx);
-    byDay.set(tx.date, (byDay.get(tx.date) || 0) + e.card + e.cash);
+    money.set(tx.date, (money.get(tx.date) || 0) + e.card + e.cash);
+    sats.set(tx.date, (sats.get(tx.date) || 0) + e.btc);
   }
+  const history = state.btcHistory[days]?.eur;
+  const rate = state.price ? state.price.ron / state.price.eur : null;   // RON per EUR
+  const priceOn = (date) => {
+    if (!state.price) return null;
+    if (date === today || !history?.has(date)) return state.price.ron;
+    return history.get(date) * rate;
+  };
   const points = [];
-  let value = state.totals.card + state.totals.cash;
+  let cardCash = state.totals.card + state.totals.cash;
+  let held = state.totals.btc;
   for (let i = 0; i < days; i++) {
     const date = addDays(today, -i);
-    points.push({ date, value });
-    value -= byDay.get(date) || 0;
+    const price = priceOn(date);
+    const btc = held > 0 ? (price ? Math.round((held / SATS) * price * 100) : 0) : 0;
+    points.push({ date, value: cardCash + btc });
+    cardCash -= money.get(date) || 0;
+    held -= sats.get(date) || 0;
   }
   return points.reverse();
 }

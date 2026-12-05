@@ -284,6 +284,7 @@ h2 .sub { font-weight: 400; font-size: 13px; margin-left: 4px; }
 .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex: none; }
 .swatch-card { background: #5b8fd9; }
 .swatch-cash { background: #3f9b62; }
+.swatch-btc { background: #c47a2c; }
 .donut-wrap { position: relative; width: 112px; height: 112px; flex: none; }
 .donut-wrap svg { width: 100%; height: 100%; }
 .donut-label {
@@ -347,6 +348,22 @@ h2 .sub { font-weight: 400; font-size: 13px; margin-left: 4px; }
 .tx-amount.spend { color: #c57a74; }
 .tx-amount.move { color: var(--muted); }
 .tx-tools { display: flex; justify-content: space-between; align-items: center; padding: 0 10px 10px 56px; }
+
+/* Bitcoin account */
+.btc-account { margin-bottom: 14px; }
+.btc-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.btc-top .account-value { margin-bottom: 2px; }
+.btc-actions { flex: none; width: 150px; }
+.btc-gain { font-size: 13px; margin-top: 10px; }
+.btc-gain.up { color: var(--green); }
+.btc-gain.down { color: #c57a74; }
+.btc-gain:empty { display: none; }
+.btc-price-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.btc-price-row .link { font-size: 17px; padding: 2px 8px; }
+.tx-icon.buy, .tx-icon.sell { color: #c47a2c; }
+.tx-amount.buy, .tx-amount.sell { display: flex; flex-direction: column; align-items: flex-end; color: #d9a066; }
+.tx-sub { font-size: 12px; font-weight: 500; color: var(--muted); }
+.sheet-submit.buy, .sheet-submit.sell { background: #c47a2c; color: var(--bg); }
 
 /* Bottom sheet form */
 .sheet-backdrop {

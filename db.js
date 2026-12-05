@@ -141,44 +141,57 @@ export async function getJournal(uid) {
 
 // ---------- Finance ----------
 // users/{uid}/finance/{id}: one money movement
-//   type    – "add", "spend" or "move" (move = cash → card)
-//   account – "card" or "cash" (for "move" it's where the money comes from: "cash")
-//   amount  – in bani (1 RON = 100 bani), so there are no rounding errors
-//   note    – optional, e.g. "from Mom" or "groceries"
-//   date    – the Romanian date it belongs to; key = date + time, used for sorting
-// users/{uid}/meta/finance: the current totals { card, cash }, updated together with every entry.
+//   type     – "add", "spend", "move" (cash → card), "buy" (bitcoin) or "sell" (bitcoin)
+//   account  – "card" or "cash": where money comes from (spend, move, buy) or goes to (add, sell)
+//   amount   – in bani (1 RON = 100 bani), so there are no rounding errors
+//   sats     – for buy/sell: bitcoin in satoshis (1 BTC = 100,000,000 satoshis)
+//   costDelta– for sell: how much of what you paid for your bitcoin this sale "uses up" (bani)
+//   note     – optional, e.g. "from Mom" or "groceries"
+//   date     – the Romanian date it belongs to; key = date + time, used for sorting
+// users/{uid}/meta/finance: the current totals { card, cash, btc (satoshis), btcCost (bani paid) },
+// updated together with every entry.
 
 const financeCol = (uid) => collection(db, 'users', uid, 'finance');
 const financeTotalsDoc = (uid) => doc(db, 'users', uid, 'meta', 'finance');
 
-// How an entry changes the two balances.
+// How an entry changes the totals.
 export function financeEffect(tx) {
-  if (tx.type === 'move') return { card: tx.amount, cash: -tx.amount };
-  const sign = tx.type === 'spend' ? -1 : 1;
-  return tx.account === 'card' ? { card: sign * tx.amount, cash: 0 } : { card: 0, cash: sign * tx.amount };
+  const e = { card: 0, cash: 0, btc: 0, btcCost: 0 };
+  const acc = tx.account === 'card' ? 'card' : 'cash';
+  switch (tx.type) {
+    case 'add': e[acc] += tx.amount; break;
+    case 'spend': e[acc] -= tx.amount; break;
+    case 'move': e.card += tx.amount; e.cash -= tx.amount; break;
+    case 'buy': e[acc] -= tx.amount; e.btc += tx.sats || 0; e.btcCost += tx.amount; break;
+    case 'sell': e[acc] += tx.amount; e.btc -= tx.sats || 0; e.btcCost -= tx.costDelta || 0; break;
+  }
+  return e;
 }
 
 export function watchFinanceTotals(uid, onChange, onError) {
   return onSnapshot(financeTotalsDoc(uid), (snap) => {
     const d = snap.exists() ? snap.data() : {};
-    onChange({ card: d.card || 0, cash: d.cash || 0 });
+    onChange({ card: d.card || 0, cash: d.cash || 0, btc: d.btc || 0, btcCost: d.btcCost || 0 });
   }, onError);
 }
 
+const totalsChange = (e, sign = 1) => ({
+  card: increment(sign * e.card), cash: increment(sign * e.cash),
+  btc: increment(sign * e.btc), btcCost: increment(sign * e.btcCost),
+});
+
 export function addFinanceEntry(uid, tx) {
   const { id, ...data } = tx;
-  const e = financeEffect(tx);
   const batch = writeBatch(db);
   batch.set(doc(financeCol(uid), id), { ...data, createdAt: serverTimestamp() });
-  batch.set(financeTotalsDoc(uid), { card: increment(e.card), cash: increment(e.cash) }, { merge: true });
+  batch.set(financeTotalsDoc(uid), totalsChange(financeEffect(tx)), { merge: true });
   return batch.commit();
 }
 
 export function deleteFinanceEntry(uid, tx) {
-  const e = financeEffect(tx);
   const batch = writeBatch(db);
   batch.delete(doc(financeCol(uid), tx.id));
-  batch.set(financeTotalsDoc(uid), { card: increment(-e.card), cash: increment(-e.cash) }, { merge: true });
+  batch.set(financeTotalsDoc(uid), totalsChange(financeEffect(tx), -1), { merge: true });
   return batch.commit();
 }
 
@@ -211,11 +224,10 @@ export async function importFinance(uid, entries) {
     fresh.slice(i, i + 400).forEach(({ id, ...data }) => batch.set(doc(financeCol(uid), id), data));
     await batch.commit();
   }
-  const totals = { card: 0, cash: 0 };
+  const totals = { card: 0, cash: 0, btc: 0, btcCost: 0 };
   for (const t of await getAllFinance(uid)) {
     const e = financeEffect(t);
-    totals.card += e.card;
-    totals.cash += e.cash;
+    for (const k of Object.keys(totals)) totals[k] += e[k];
   }
   await setDoc(financeTotalsDoc(uid), totals);
   return fresh.length;
